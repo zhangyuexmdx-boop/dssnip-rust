@@ -41,10 +41,10 @@ The E2E test launches the overlay, posts a synthetic drag, and checks that a PNG
 | Idle cost | none: the process only exists during a snip |
 
 The table is also the cost model: a snip is a fraction of a second. The overlay is usable
-123-182 ms after launch, the whole run costs 203 ms of CPU (125 ms of it before the overlay
-appears), and the 48.4 MB peak working set is two fullscreen 32-bit bitmaps that disappear when
+163-208 ms after launch, the whole run costs 203 ms of CPU (125 ms of it before the overlay
+appears), and the 65.2 MB peak working set is three fullscreen 32-bit bitmaps that disappear when
 the process exits. Between snips the cost is exactly zero - no tray icon, no hook, no idle
-process - and all of it is delivered by a 197,632-byte executable with no runtime dependencies.
+process - and all of it is delivered by a 198,144-byte executable with no runtime dependencies.
 
 ## Usage without a hotkey
 
