@@ -39,6 +39,12 @@ The E2E test launches the overlay, posts a synthetic drag, and checks that a PNG
 | CPU per snip (to overlay / full run) | 125 ms / 203 ms |
 | Idle cost | none: the process only exists during a snip |
 
+The table is also the cost model: a snip is a fraction of a second. The overlay is usable
+123-182 ms after launch, the whole run costs 203 ms of CPU (125 ms of it before the overlay
+appears), and the 48.4 MB peak working set is two fullscreen 32-bit bitmaps that disappear when
+the process exits. Between snips the cost is exactly zero - no tray icon, no hook, no idle
+process - and all of it is delivered by a 197,632-byte executable with no runtime dependencies.
+
 ## Usage without a hotkey
 
 Windows shortcut hotkeys only support Ctrl/Alt/Shift combinations, so there is no global `Win+A` without a resident hook. A Start Menu shortcut with a hotkey (handled by Explorer, no background process) is a good middle ground.
