@@ -318,11 +318,14 @@ impl Drop for Dib {
 struct Overlay {
     shot: Dib,
     dim: Dib,
+    frame: Dib,
     start: (i32, i32),
     cur: (i32, i32),
     dragging: bool,
     has_sel: bool,
     sel: (i32, i32, i32, i32),
+    composed: Option<(i32, i32, i32, i32)>,
+    hint: Option<RECT>,
     font: HGDIOBJ,
 }
 
@@ -381,31 +384,43 @@ fn current_rect(st: &Overlay) -> Option<(i32, i32, i32, i32)> {
     selection_rect(st.has_sel, st.dragging, st.start, st.cur, st.sel, st.shot.w, st.shot.h)
 }
 
-fn dirty(hwnd: HWND, a: Option<(i32, i32, i32, i32)>, b: Option<(i32, i32, i32, i32)>) {
-    let mut acc: Option<RECT> = None;
-    for s in [a, b].into_iter().flatten() {
-        let r = RECT {
-            left: s.0 - 4,
-            top: s.1 - 44,
-            right: s.0 + s.2 + 4,
-            bottom: s.1 + s.3 + 4,
-        };
-        acc = Some(match acc {
-            None => r,
-            Some(p) => RECT {
-                left: p.left.min(r.left),
-                top: p.top.min(r.top),
-                right: p.right.max(r.right),
-                bottom: p.bottom.max(r.bottom),
-            },
-        });
+/// Selection plus its 2px border and the size badge (drawn above, or below near the top edge).
+fn sel_bounds(s: (i32, i32, i32, i32)) -> RECT {
+    RECT {
+        left: s.0 - 4,
+        top: s.1 - 48,
+        right: s.0 + s.2 + 4,
+        bottom: s.1 + s.3 + 48,
     }
-    unsafe {
-        match acc {
-            Some(r) => InvalidateRect(hwnd, &r, 0),
-            None => InvalidateRect(hwnd, null(), 0),
+}
+
+fn union(acc: Option<RECT>, r: RECT) -> Option<RECT> {
+    Some(match acc {
+        None => r,
+        Some(p) => RECT {
+            left: p.left.min(r.left),
+            top: p.top.min(r.top),
+            right: p.right.max(r.right),
+            bottom: p.bottom.max(r.bottom),
+        },
+    })
+}
+
+/// Invalidate everything that may differ between the last composed frame and the current state.
+/// The actual composition happens once per WM_PAINT, so a burst of mouse moves coalesces.
+fn invalidate_state(hwnd: HWND, st: &Overlay) {
+    let mut u: Option<RECT> = None;
+    for s in [st.composed, current_rect(st)].into_iter().flatten() {
+        u = union(u, sel_bounds(s));
+    }
+    if st.has_sel {
+        if let Some(h) = st.hint {
+            u = union(u, h);
         }
-    };
+    }
+    if let Some(r) = u {
+        unsafe { InvalidateRect(hwnd, &r, 0) };
+    }
 }
 
 unsafe fn badge(dc: HDC, font: HGDIOBJ, screen_w: i32, x: i32, y: i32, w: i32, h: i32) {
@@ -434,7 +449,7 @@ unsafe fn badge(dc: HDC, font: HGDIOBJ, screen_w: i32, x: i32, y: i32, w: i32, h
     SelectObject(dc, old);
 }
 
-unsafe fn hint(dc: HDC, font: HGDIOBJ, screen_w: i32) {
+unsafe fn draw_hint(dc: HDC, font: HGDIOBJ, screen_w: i32) -> RECT {
     let text = wstr("拖动选取区域　·　Esc 取消");
     let old = SelectObject(dc, font);
     let mut measure = RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -452,14 +467,50 @@ unsafe fn hint(dc: HDC, font: HGDIOBJ, screen_w: i32) {
     let mut text_rc = RECT { left: bx + 14, top: by + 6, right: bx + bw, bottom: by + bh };
     DrawTextW(dc, text.as_ptr(), -1, &mut text_rc, DT_SINGLELINE);
     SelectObject(dc, old);
+    box_rc
 }
 
 unsafe fn paint_overlay(hwnd: HWND) {
     let mut ps: PAINTSTRUCT = std::mem::zeroed();
     let dc = BeginPaint(hwnd, &mut ps);
     OVERLAY.with(|cell| {
-        let state = cell.borrow();
-        let Some(st) = state.as_ref() else { return };
+        let mut b = cell.borrow_mut();
+        let Some(st) = b.as_mut() else { return };
+        let target = current_rect(st);
+        let hint = if st.has_sel { st.hint.take() } else { None };
+        // Recompose only the region that differs from the back buffer, then present atomically.
+        let mut u: Option<RECT> = None;
+        for s in [st.composed, target].into_iter().flatten() {
+            u = union(u, sel_bounds(s));
+        }
+        if let Some(h) = hint {
+            u = union(u, h);
+        }
+        if let Some(u) = u {
+            BitBlt(
+                st.frame.dc,
+                u.left,
+                u.top,
+                u.right - u.left,
+                u.bottom - u.top,
+                st.dim.dc,
+                u.left,
+                u.top,
+                SRCCOPY,
+            );
+            if let Some((x, y, w, h)) = target.filter(|&(_, _, w, h)| w > 0 && h > 0) {
+                BitBlt(st.frame.dc, x, y, w, h, st.shot.dc, x, y, SRCCOPY);
+                let pen = CreatePen(0, 2, rgb(0x4D, 0x6B, 0xFE));
+                let old_pen = SelectObject(st.frame.dc, pen);
+                let old_brush = SelectObject(st.frame.dc, GetStockObject(5)); // NULL_BRUSH
+                Rectangle(st.frame.dc, x, y, x + w, y + h);
+                SelectObject(st.frame.dc, old_brush);
+                SelectObject(st.frame.dc, old_pen);
+                DeleteObject(pen);
+                badge(st.frame.dc, st.font, st.shot.w, x, y, w, h);
+            }
+        }
+        st.composed = target;
         let rc = ps.paint;
         if rc.right > rc.left && rc.bottom > rc.top {
             BitBlt(
@@ -468,26 +519,11 @@ unsafe fn paint_overlay(hwnd: HWND) {
                 rc.top,
                 rc.right - rc.left,
                 rc.bottom - rc.top,
-                st.dim.dc,
+                st.frame.dc,
                 rc.left,
                 rc.top,
                 SRCCOPY,
             );
-        }
-        let sel = current_rect(st).filter(|&(_, _, w, h)| w > 0 && h > 0);
-        match sel {
-            Some((x, y, w, h)) => {
-                BitBlt(dc, x, y, w, h, st.shot.dc, x, y, SRCCOPY);
-                let pen = CreatePen(0, 2, rgb(0x4D, 0x6B, 0xFE));
-                let old_pen = SelectObject(dc, pen);
-                let old_brush = SelectObject(dc, GetStockObject(5)); // NULL_BRUSH
-                Rectangle(dc, x, y, x + w, y + h);
-                SelectObject(dc, old_brush);
-                SelectObject(dc, old_pen);
-                DeleteObject(pen);
-                badge(dc, st.font, st.shot.w, x, y, w, h);
-            }
-            None => hint(dc, st.font, st.shot.w),
         }
     });
     EndPaint(hwnd, &ps);
@@ -504,13 +540,11 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             let (x, y) = unpack(lp);
             OVERLAY.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
-                    let old = current_rect(st);
                     st.start = (x.clamp(0, st.shot.w), y.clamp(0, st.shot.h));
                     st.cur = st.start;
                     st.dragging = true;
                     st.has_sel = true;
-                    let new = current_rect(st);
-                    dirty(hwnd, old, new);
+                    invalidate_state(hwnd, st);
                 }
             });
             SetCapture(hwnd);
@@ -521,10 +555,8 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             OVERLAY.with(|cell| {
                 if let Some(st) = cell.borrow_mut().as_mut() {
                     if st.dragging {
-                        let old = current_rect(st);
                         st.cur = (x.clamp(0, st.shot.w), y.clamp(0, st.shot.h));
-                        let new = current_rect(st);
-                        dirty(hwnd, old, new);
+                        invalidate_state(hwnd, st);
                     }
                 }
             });
@@ -824,15 +856,24 @@ unsafe fn run() {
         }
     }
     let font = create_font();
+    let frame = match Dib::new(vw, vh) {
+        Some(d) => d,
+        None => return,
+    };
+    BitBlt(frame.dc, 0, 0, vw, vh, dim.dc, 0, 0, SRCCOPY);
+    let hint_rc = draw_hint(frame.dc, font, vw);
     OVERLAY.with(|cell| {
         *cell.borrow_mut() = Some(Overlay {
             shot,
             dim,
+            frame,
             start: (0, 0),
             cur: (0, 0),
             dragging: false,
             has_sel: false,
             sel: (0, 0, 0, 0),
+            composed: None,
+            hint: Some(hint_rc),
             font,
         })
     });

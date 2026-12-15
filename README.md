@@ -7,8 +7,9 @@ One-shot screen snip for Windows, written in Rust: run it, drag a region, get th
 ## How it works
 
 - `DSSnip.exe` opens a fullscreen topmost overlay over the whole virtual screen (physical pixels, per-monitor DPI aware v2).
-- The screen is captured once with `BitBlt` (`SRCCOPY | CAPTUREBLT`) straight into a 32-bit top-down DIB; a pre-dimmed copy (62% brightness) is computed once, so dragging only re-blits the selection from the original.
-- Drag with the left button to select; release to finish. `Esc` or right click cancels. Repaints are limited to the dirty rectangle of the selection.
+- The screen is captured once with `BitBlt` (`SRCCOPY | CAPTUREBLT`) straight into a 32-bit top-down DIB; a pre-dimmed copy (62% brightness) is computed once.
+- A persistent back buffer holds the composed frame (dimmed screen + current selection + badge). Mouse moves only mark dirty rectangles; each `WM_PAINT` recomposes that region in the back buffer and presents it with a single `BitBlt`, so dragging shows no intermediate states (no flicker) and never repaints the whole screen.
+- Drag with the left button to select; release to finish. `Esc` or right click cancels.
 - On release the crop is copied to the clipboard as `CF_DIB` and `PNG`, and written to `Pictures\Screenshots\Screenshot-YYYYMMDD-HHmmss.png`.
 - A single-instance mutex prevents two overlays.
 
@@ -33,9 +34,9 @@ The E2E test launches the overlay, posts a synthetic drag, and checks that a PNG
 
 | Metric | Value |
 | --- | --- |
-| Executable | 197,632 bytes |
-| Launch to overlay window | 123-182 ms typical |
-| Peak working set while overlay is open | 48.4 MB (two fullscreen 32-bit bitmaps) |
+| Executable | 198,144 bytes |
+| Launch to overlay window | 163-208 ms typical |
+| Peak working set while overlay is open | 65.2 MB (three fullscreen 32-bit bitmaps) |
 | CPU per snip (to overlay / full run) | 125 ms / 203 ms |
 | Idle cost | none: the process only exists during a snip |
 
